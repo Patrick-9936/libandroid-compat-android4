@@ -13,7 +13,7 @@ env:
   BOOTSTRAP_TAG: bootstrap-2025.05.18-r1+apt.android-7
   BOOTSTRAP_URL: https://github.com/termux/termux-packages/releases/download/bootstrap-2025.05.18-r1%2Bapt.android-7/bootstrap-arm.zip
   BOOTSTRAP_SHA256: cb0a58fcba4cdc8d1d0109f055cd5396befc8231269bea8e07a36aee3cf8d939
-  RELEASE_TAG: compat-v0.2
+  RELEASE_TAG: compat-v0.3
 
 jobs:
   build:
@@ -40,6 +40,12 @@ jobs:
         run: |
           set -euo pipefail
           ./build.sh
+
+      - name: Cross-compile ARM wrapper link test
+        run: |
+          set -euo pipefail
+          scripts/link_test.sh
+          readelf -d build/tests/compat-link-test.so | grep NEEDED || true
 
       - name: Verify ELF statically (strong undefined symbols vs API-17 exports)
         run: |
@@ -120,7 +126,7 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libandroid-compat-compat-v0.2
+          name: libandroid-compat-compat-v0.3
           path: dist/
           if-no-files-found: error
 
@@ -132,17 +138,30 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/release-notes.md"
           cat > "$notes" <<EOF
-          libandroid-compat v0.2 for Android 4.2.2 (API 17), ARMv7 (armeabi-v7a, softfp).
+          libandroid-compat v0.3 for Android 4.2.2 (API 17), ARMv7 (armeabi-v7a, softfp).
 
-          v0.2 fix: removed unresolved strong symbol __pthread_cond_timedwait
-          (not exported by API-17 libc). CLOCK_REALTIME pthread_cond_timedwait
-          now uses dlsym(RTLD_NEXT, ...) cached via pthread_once, with a
-          realtime-to-monotonic fallback via pthread_cond_timedwait_monotonic_np.
+          v0.3 hardening: kernel 3.4 / Android 4.2 syscall fallbacks.
+          - accept4, dup3, epoll_create1, pipe2, inotify_init1: validate flags,
+            fallback via accept/dup2/epoll_create/pipe/inotify_init + fcntl
+          - eventfd/eventfd2, signalfd/signalfd4: validate flags, fallback to
+            legacy eventfd/signalfd syscalls + fcntl
+          - getrandom: /dev/urandom read loop fallback (kernel 3.17+ syscall)
+          - memfd_create: unlinked temp file in TMPDIR fallback (kernel 3.17+)
+          - execveat: AT_EMPTY_PATH/dirfd via /proc/self/fd/N fallback (3.19+)
+          - renameat2: renameat/link+unlink/rename-exchange fallback (3.15+)
+          - statx: raw syscall then fstatat/stat translation (4.11+)
+          - faccessat/faccessat2: stat-based permission fallback (5.8+)
+          - copy_file_range, sendfile64: pread/pwrite copy fallback
+          - fallocate mode 0: pwrite zero-fill fallback; other modes EOPNOTSUPP
+          - prlimit self fallback via getrlimit/setrlimit
+          - sched_getaffinity: /proc/self/status Cpus_allowed fallback
+          - pthread_cond_timedwait realtime path remains dlsym(RTLD_NEXT) v0.2 fix
 
           Static verification:
-          - 126 strong undefined symbols, 126 covered by authoritative API-17
+          - 139 strong undefined symbols, 139 covered by authoritative API-17
             export lists / shim defs, 0 uncovered
-          - 286 exported compatibility symbols, all @@LIBC
+          - 297 exported compatibility symbols, all @@LIBC
+          - 49-wrapper ARMv7 --no-undefined link test passes
           - DT_HASH + DT_GNU_HASH, NEEDED = libc/libm/libdl/liblog
 
           Static audit of stock Termux bootstrap $BOOTSTRAP_TAG:
@@ -159,7 +178,7 @@ jobs:
           - elf-info.txt / dynsym.txt / relocs.txt
 
           Build: GitHub Actions, scripts/build.sh (clang + ld.lld + NDK r10e API-17 sysroot).
-          Integration and caveats: README.md. Previous compat-v0.1 release kept intact.
+          Integration and caveats: README.md. compat-v0.1 and compat-v0.2 kept intact.
           EOF
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --clobber

@@ -9,10 +9,10 @@ Linux 3.4-era kernel.
 Built and statically verified by GitHub Actions on `ubuntu-latest`
 (`clang` + `ld.lld` + Android NDK r10e API-17 linker stubs).
 
-## Release `compat-v0.2`
+## Release `compat-v0.3`
 
 Release URL:
-<https://github.com/Patrick-9936/libandroid-compat-android4/releases/tag/compat-v0.2>
+<https://github.com/Patrick-9936/libandroid-compat-android4/releases/tag/compat-v0.3>
 
 Assets:
 
@@ -20,18 +20,28 @@ Assets:
 - `libandroid-compat.so.sha256`
 - `audit-report.txt`, `audit-report.json` - bootstrap audit output
 - `covered-symbols.txt` - 148 bootstrap-referenced symbols covered
-- `symbols.txt` - all 286 exported compatibility symbols
+- `symbols.txt` - all 297 exported compatibility symbols
 - `elf-info.txt`, `dynsym.txt`, `relocs.txt` - static ELF verification dumps
 
-v0.2 fix: removed the unresolved strong symbol `__pthread_cond_timedwait`
-(not exported by Android API 17 bionic).  `pthread_cond_timedwait` for
-`CLOCK_REALTIME` now resolves libc's real `pthread_cond_timedwait` via
-`dlsym(RTLD_NEXT, ...)`, cached with `pthread_once`, and falls back to
-converting the realtime deadline to `CLOCK_MONOTONIC` and calling
-`pthread_cond_timedwait_monotonic_np` if the lookup fails.  CI now checks
-every strong undefined symbol in `libandroid-compat.so` against the
-authoritative API-17 export lists and fails on any uncovered symbol.
-The `compat-v0.1` release remains available; do not use it on device.
+v0.3 hardening: kernel 3.4 / Android 4.2.2 syscall compatibility.  Added
+user-space fallbacks for `pipe2`, `eventfd`/`eventfd2`, `getrandom`,
+`memfd_create`, `execveat`, `renameat2`, `statx`, `faccessat`/`faccessat2`,
+`copy_file_range`, `sendfile64`, `fallocate`/`fallocate64`, `prlimit`
+(self), `sched_getaffinity` and hardened `accept4`, `dup3`, `epoll_create1`,
+`inotify_init1`, `signalfd`/`signalfd4`.  See the kernel 3.4 audit section
+below.  CI also cross-compiles and links an ARMv7 wrapper reference test
+with `--no-undefined` against the built shim.
+
+v0.2 fix retained: removed the unresolved strong symbol
+`__pthread_cond_timedwait` (not exported by Android API 17 bionic).
+`pthread_cond_timedwait` for `CLOCK_REALTIME` resolves libc's real
+`pthread_cond_timedwait` via `dlsym(RTLD_NEXT, ...)`, cached with
+`pthread_once`, and falls back to converting the realtime deadline to
+`CLOCK_MONOTONIC` and calling `pthread_cond_timedwait_monotonic_np` if the
+lookup fails.  CI checks every strong undefined symbol in
+`libandroid-compat.so` against the authoritative API-17 export lists and
+fails on any uncovered symbol.  The `compat-v0.1` and `compat-v0.2`
+releases remain available; use `compat-v0.3` on device.
 
 ## Coverage
 
@@ -46,16 +56,17 @@ Audit target: stock Termux `bootstrap-2025.05.18-r1+apt.android-7`
 | Symbols missing from API-17 + bundled libs | 148 |
 | Missing symbols covered by `libandroid-compat.so` | 148 / 148 |
 | Uncovered missing symbols | 0 |
-| Strong undefined symbols in shim | 126 |
+| Strong undefined symbols in shim | 139 |
 | Strong undefined symbols uncovered by API-17/shim | 0 |
-| Exported compatibility symbols in shim | 286 |
+| Exported compatibility symbols in shim | 297 |
 
-The 286 exports include the 148 symbols referenced by this bootstrap plus
-138 additional API 17-24 entry points used by other Termux packages
-(see `data/shim-symbols.txt`).  API-17 export lists are vendored in
-`data/api-exports/17/` (libc, libm, libdl, liblog, libandroid, libz).
-Every export is versioned `@@LIBC`; the `.so` includes both SysV `DT_HASH`
-(required by the Android 4.2.2 linker) and `DT_GNU_HASH` (newer linkers).
+The 297 exports include the 148 symbols referenced by this bootstrap plus
+149 additional API 17-24 entry points and syscall fallbacks used by other
+Termux packages (see `data/shim-symbols.txt`).  API-17 export lists are
+vendored in `data/api-exports/17/` (libc, libm, libdl, liblog, libandroid,
+libz).  Every export is versioned `@@LIBC`; the `.so` includes both SysV
+`DT_HASH` (required by the Android 4.2.2 linker) and `DT_GNU_HASH` (newer
+linkers).
 
 Covered bootstrap-missing symbols referenced by the 2025.05.18 bootstrap (148):
 
@@ -92,7 +103,9 @@ include `arc4random`, `arc4random_buf`, `arc4random_uniform`, `getentropy`,
 `__*_chk`/`__FD_*_chk` wrappers, `__snprintf_chk`/`__sprintf_chk`,
 `__strncpy_chk2`/`__stpncpy_chk2`, locale/wide-char functions, `ppoll`,
 syscall wrappers, and socket/termios/stdio extension wrappers.  The full
-list is `data/shim-symbols.txt`.
+list is `data/shim-symbols.txt`.  The v0.3 syscall-fallback exports are
+`pipe2`, `eventfd`, `eventfd2`, `signalfd4`, `getrandom`, `memfd_create`,
+`execveat`, `renameat2`, `statx`, `faccessat2`, `copy_file_range`.
 
 ## Build reproducibly
 
@@ -117,12 +130,18 @@ Set `SYSROOT=/path` to reuse an existing API-17 sysroot.  The build uses:
 
 Static verification (`scripts/verify_shim.py`) checks ELF32 ARM ET_DYN,
 SONAME, NEEDED list, DT_HASH + DT_GNU_HASH, absence of DT_TEXTREL/RPATH,
-all 286 exports present and `@@LIBC`-versioned, and extracts every strong
+all 297 exports present and `@@LIBC`-versioned, and extracts every strong
 undefined symbol with `readelf --dyn-syms -W` and requires it to be
 exported by the authoritative API-17 lists in `data/api-exports/17/`
 (libc, libm, libdl, liblog, libandroid, libz) or defined by the shim.
 CI fails on any uncovered strong undefined symbol.  Current result:
-126 strong undefined symbols, 126 covered, 0 uncovered.
+139 strong undefined symbols, 139 covered, 0 uncovered.
+
+`scripts/link_test.sh` cross-compiles `tests/compat_link_test.c` for
+ARMv7/API 17 and links it as a DSO with `--no-undefined` against
+`build/libandroid-compat.so` and the API-17 stubs (49 wrapper references),
+verifying compile-time prototypes and link-time symbol availability without
+running bionic on the CI host.
 
 ## Reproduce the audit
 
@@ -228,20 +247,79 @@ bash --version
 apt-get --version
 ```
 
+## Kernel 3.4 / Android 4.2 syscall audit
+
+Linux 3.4 ARM includes syscalls 0-377, including signalfd4, timerfd_*,
+eventfd2, epoll_create1, dup3, pipe2, inotify_init1, accept4, recvmmsg,
+prlimit64, sendmmsg, setns, process_vm_readv/writev, splice/tee and ppoll.
+Android 4.2.2 has no seccomp-bpf app filter and SELinux is mostly
+permissive, but unprivileged apps still receive EPERM/EACCES from Linux
+capability checks and SELinux policy.  Syscalls added after 3.4
+(`renameat2` 382, `getrandom` 384, `memfd_create` 385, `execveat` 387,
+`copy_file_range` 391, `statx` 397, `faccessat2` 439) return ENOSYS; the
+shim now falls back in user space where possible:
+
+- `accept4`, `dup3`, `epoll_create1`, `pipe2`, `inotify_init1`: validate
+  flags; fallback to accept/dup2/epoll_create/pipe/inotify_init plus fcntl
+  `FD_CLOEXEC`/`O_NONBLOCK`.
+- `eventfd`/`eventfd2`, `signalfd`/`signalfd4`: validate flags; fallback to
+  legacy eventfd/signalfd syscalls plus fcntl.
+- `timerfd_create`/`settime`/`gettime`: raw syscalls present since 2.6;
+  flags validated for create; no user-space emulation if unavailable.
+- `getrandom`: `/dev/urandom` read loop (EINTR-safe); `GRND_NONBLOCK` and
+  `GRND_RANDOM` accepted best-effort.
+- `memfd_create`: unlinked `O_EXCL` temp file in `$TMPDIR` (default
+  `/data/data/com.termux/files/usr/tmp`), `O_CLOEXEC` handled; sealing is
+  not available on the temp-file fallback.
+- `execveat`: fallback via `/proc/self/fd/N` + `execve`;
+  `AT_EMPTY_PATH`/`AT_SYMLINK_NOFOLLOW` best-effort (script interpreter
+  paths with CLOEXEC fds remain an edge case).
+- `renameat2`: `renameat` for flags 0; `RENAME_NOREPLACE` via
+  linkat+unlinkat or existence check+renameat; `RENAME_EXCHANGE` via a
+  rollback-safe temp-name exchange in the target directory (non-atomic);
+  `RENAME_WHITEOUT` returns EOPNOTSUPP.
+- `statx`: raw syscall then `fstatat`/`fstat` translation to the 256-byte
+  Linux statx ABI, filling `STATX_BASIC_STATS` (no btime/attributes/mount
+  id).
+- `faccessat`/`faccessat2`: stat-based uid/gid/groups permission check for
+  `AT_EACCESS`/`AT_SYMLINK_NOFOLLOW`/`AT_EMPTY_PATH`; ACL/SELinux not
+  modeled.
+- `copy_file_range`, `sendfile64`: pread64/pwrite64 or read/write copy
+  loop on ENOSYS/EOPNOTSUPP/EXDEV.
+- `fallocate`/`fallocate64`: mode 0 falls back to pwrite64 zero-fill on
+  ENOSYS/EOPNOTSUPP; other modes return EOPNOTSUPP.
+  `posix_fallocate`/`posix_fallocate64` route through it.
+- `prlimit`: ENOSYS fallback via getrlimit/setrlimit for the current
+  process only; other pids return ENOSYS.
+- `sched_getaffinity`: `/proc/self/status` `Cpus_allowed`/`Cpus_allowed_list`
+  parser fallback.  `sched_setaffinity` still requires the kernel syscall
+  (no user-space fallback).
+- `posix_fadvise`/`posix_fadvise64`: validated no-op hint (safe hint on
+  3.4; no cache tuning).
+- `getauxval` reads `/proc/self/auxv`; `arc4random*`/`getentropy` read
+  `/dev/urandom`; pthread cond/mutex/spin wrappers build on API-17 libc
+  primitives and the v0.2 `pthread_cond_timedwait` fix.
+- `sethostname`, `setns`, `unshare`, `personality`, `process_vm_readv`,
+  `process_vm_writev`: raw syscalls with argument validation; capability,
+  SELinux or kernel-version failures (EPERM/EINVAL) cannot be emulated in
+  user space.
+
 ## Caveats and untested risks
 
 Verified statically only (ELF headers, dynamic tags, relocations, symbol
 versions, symbol coverage).  No SM-T110 hardware, emulator, Dalvik, or
 runtime test was run.  Known caveats:
 
-- **Kernel 3.4 syscalls**: wrappers call the Linux syscall directly and
-  return `ENOSYS`/`EPERM` when the 3.4 kernel or Android seccomp policy does
-  not implement/permit them (`accept4`, `dup3`, `epoll_create1`,
-  `inotify_init1`, `signalfd`, `timerfd_*`, `process_vm_readv/writev`,
-  `setns`, `unshare`, `sethostname`, `personality`, fallocate variants,
-  `sendmmsg`/`recvmmsg`, etc.).  Some have fallbacks (`mkfifo` -> mknodat,
-  `getentropy`/`arc4random*` -> `/dev/urandom`), others legitimately fail
-  on API 17 kernels.
+- **Kernel 3.4 / Android 4.2 policy limits**: handled fallbacks are listed
+  above.  Still impossible/limited in user space: `sethostname`, `setns`,
+  `unshare` (newer namespace flags such as `CLONE_NEWUSER` are not in 3.4),
+  cross-process `process_vm_readv/writev` denied by policy,
+  `sched_setaffinity`, `timerfd_*` if disabled in the kernel, `splice`/`tee`
+  /`ppoll`/`recvmmsg`/`sendmmsg` if missing (native in 3.4),
+  `memfd_create` sealing and non-`TMPDIR` filesystem placement, non-atomic
+  `renameat2` NOREPLACE/EXCHANGE best-effort semantics, `execveat` script
+  handling with CLOEXEC fds, `statx` lacking btime/attributes, and
+  `faccessat` checks ignoring ACLs/SELinux labels.
 - **TLS / thread destructors**: `__cxa_thread_atexit_impl` is emulated
   with a pthread TLS key destructor list.  Destruction runs when a thread
   exits, not on `dlclose` or process exit, and ordering differs from

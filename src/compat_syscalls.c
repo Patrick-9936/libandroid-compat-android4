@@ -4,6 +4,9 @@
  * return ENOSYS/EPERM via the kernel.
  */
 #include "compat_internal.h"
+#include <stdio.h>
+#include <string.h>
+#include <signal.h>
 #include <sys/vfs.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -12,6 +15,8 @@
 #include <sys/epoll.h>
 #include <sys/time.h>
 #include <sys/uio.h>
+#include <sys/stat.h>
+#include <sys/inotify.h>
 #include <poll.h>
 #include <sched.h>
 #include <sys/syscall.h>
@@ -30,9 +35,50 @@
 #ifndef EPOLL_CLOEXEC
 #define EPOLL_CLOEXEC O_CLOEXEC
 #endif
-
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 02000000
+#endif
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 04000
+#endif
+#ifndef FD_CLOEXEC
+#define FD_CLOEXEC 1
+#endif
+#ifndef AT_FDCWD
+#define AT_FDCWD -100
+#endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+#ifndef AT_EACCESS
+#define AT_EACCESS 0x200
+#endif
+#ifndef AT_EMPTY_PATH
+#define AT_EMPTY_PATH 0x1000
+#endif
+#ifndef IN_CLOEXEC
+#define IN_CLOEXEC O_CLOEXEC
+#endif
+#ifndef IN_NONBLOCK
+#define IN_NONBLOCK O_NONBLOCK
+#endif
+#ifndef SFD_CLOEXEC
+#define SFD_CLOEXEC O_CLOEXEC
+#endif
+#ifndef SFD_NONBLOCK
+#define SFD_NONBLOCK O_NONBLOCK
+#endif
+#ifndef TFD_CLOEXEC
+#define TFD_CLOEXEC O_CLOEXEC
+#endif
+#ifndef TFD_NONBLOCK
+#define TFD_NONBLOCK O_NONBLOCK
+#endif
 #ifndef __NR_dup3
 #define __NR_dup3 358
+#endif
+#ifndef __NR_pipe2
+#define __NR_pipe2 359
 #endif
 #ifndef __NR_inotify_init1
 #define __NR_inotify_init1 360
@@ -43,42 +89,147 @@
 #ifndef __NR_getrandom
 #define __NR_getrandom 384
 #endif
+#ifndef __NR_memfd_create
+#define __NR_memfd_create 385
+#endif
+#ifndef __NR_execveat
+#define __NR_execveat 387
+#endif
+#ifndef __NR_renameat2
+#define __NR_renameat2 382
+#endif
+#ifndef __NR_statx
+#define __NR_statx 397
+#endif
+#ifndef __NR_faccessat2
+#define __NR_faccessat2 439
+#endif
+#ifndef __NR_copy_file_range
+#define __NR_copy_file_range 391
+#endif
+
+static int compat_set_cloexec(int fd) {
+  return fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
+
+static int compat_set_nonblock(int fd) {
+  int fl = fcntl(fd, F_GETFL);
+  if (fl < 0) return -1;
+  return fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static int compat_apply_fd_flags(int fd, int cloexec, int nonblock) {
+  if (cloexec && compat_set_cloexec(fd) < 0) return -1;
+  if (nonblock && compat_set_nonblock(fd) < 0) return -1;
+  return 0;
+}
 
 /* ---- socket / event fd wrappers ---- */
 
 int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags) {
-  long r = syscall(__NR_accept4, sockfd, addr, addrlen, flags);
-  if (r == -1 && errno == ENOSYS) {
-    int fd = accept(sockfd, addr, addrlen);
-    if (fd < 0) return -1;
-    if (flags & SOCK_CLOEXEC) fcntl(fd, F_SETFD, FD_CLOEXEC);
-    if (flags & SOCK_NONBLOCK) fcntl(fd, F_SETFL, O_NONBLOCK);
-    return fd;
+  if (flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) {
+    errno = EINVAL;
+    return -1;
   }
-  return (int)r;
+  long r = syscall(__NR_accept4, sockfd, addr, addrlen, flags);
+  if (r >= 0) return (int)r;
+  if (errno != ENOSYS) return -1;
+  int fd = accept(sockfd, addr, addrlen);
+  if (fd < 0) return -1;
+  if (compat_apply_fd_flags(fd, flags & SOCK_CLOEXEC, flags & SOCK_NONBLOCK) < 0) {
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return -1;
+  }
+  return fd;
 }
 
 int epoll_create1(int flags) {
-  long r = syscall(__NR_epoll_create1, flags);
-  if (r == -1 && errno == ENOSYS) {
-    int fd = epoll_create(1);
-    if (fd < 0) return -1;
-    if (flags & EPOLL_CLOEXEC) fcntl(fd, F_SETFD, FD_CLOEXEC);
-    return fd;
+  if (flags & ~EPOLL_CLOEXEC) {
+    errno = EINVAL;
+    return -1;
   }
-  return (int)r;
+  long r = syscall(__NR_epoll_create1, flags);
+  if (r >= 0) return (int)r;
+  if (errno != ENOSYS) return -1;
+  int fd = epoll_create(1);
+  if (fd < 0) return -1;
+  if ((flags & EPOLL_CLOEXEC) && compat_set_cloexec(fd) < 0) {
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return -1;
+  }
+  return fd;
 }
 
 int dup3(int oldfd, int newfd, int flags) {
-  return (int)syscall(__NR_dup3, oldfd, newfd, flags);
+  if (oldfd == newfd) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (flags & ~O_CLOEXEC) {
+    errno = EINVAL;
+    return -1;
+  }
+  long r = syscall(__NR_dup3, oldfd, newfd, flags);
+  if (r >= 0) return (int)r;
+  if (errno != ENOSYS) return -1;
+  if (dup2(oldfd, newfd) < 0) return -1;
+  if ((flags & O_CLOEXEC) && compat_set_cloexec(newfd) < 0) {
+    int saved = errno;
+    close(newfd);
+    errno = saved;
+    return -1;
+  }
+  return newfd;
 }
 
 int inotify_init1(int flags) {
-  return (int)syscall(__NR_inotify_init1, flags);
+  if (flags & ~(IN_CLOEXEC | IN_NONBLOCK)) {
+    errno = EINVAL;
+    return -1;
+  }
+  long r = syscall(__NR_inotify_init1, flags);
+  if (r >= 0) return (int)r;
+  if (errno != ENOSYS) return -1;
+  int fd = inotify_init();
+  if (fd < 0) return -1;
+  if (compat_apply_fd_flags(fd, flags & IN_CLOEXEC, flags & IN_NONBLOCK) < 0) {
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return -1;
+  }
+  return fd;
+}
+
+static int compat_signalfd(int fd, const sigset_t *mask, int flags) {
+  if (flags & ~(SFD_CLOEXEC | SFD_NONBLOCK)) {
+    errno = EINVAL;
+    return -1;
+  }
+  long r = syscall(__NR_signalfd4, fd, mask, (size_t)8, flags);
+  if (r >= 0) return (int)r;
+  if (errno != ENOSYS) return -1;
+  long oldfd = syscall(__NR_signalfd, fd, mask, (size_t)8);
+  if (oldfd < 0) return -1;
+  if (compat_apply_fd_flags((int)oldfd, flags & SFD_CLOEXEC, flags & SFD_NONBLOCK) < 0) {
+    int saved = errno;
+    close((int)oldfd);
+    errno = saved;
+    return -1;
+  }
+  return (int)oldfd;
 }
 
 int signalfd(int fd, const sigset_t *mask, int flags) {
-  return (int)syscall(__NR_signalfd4, fd, mask, (size_t)8, flags);
+  return compat_signalfd(fd, mask, flags);
+}
+
+int signalfd4(int ufd, const sigset_t *mask, int flags) {
+  return compat_signalfd(ufd, mask, flags);
 }
 
 struct compat_itimerspec {
@@ -87,6 +238,10 @@ struct compat_itimerspec {
 };
 
 int timerfd_create(int clockid, int flags) {
+  if (flags & ~(TFD_CLOEXEC | TFD_NONBLOCK)) {
+    errno = EINVAL;
+    return -1;
+  }
   return (int)syscall(__NR_timerfd_create, clockid, flags);
 }
 
@@ -126,6 +281,10 @@ int sendmmsg(int fd, struct compat_mmsghdr *msgvec, unsigned int vlen,
 ssize_t process_vm_readv(pid_t pid, const struct iovec *local_iov,
                          unsigned long liovcnt, const struct iovec *remote_iov,
                          unsigned long riovcnt, unsigned long flags) {
+  if (flags != 0) {
+    errno = EINVAL;
+    return -1;
+  }
   return (ssize_t)syscall(__NR_process_vm_readv, pid, local_iov, liovcnt,
                           remote_iov, riovcnt, flags);
 }
@@ -133,6 +292,10 @@ ssize_t process_vm_readv(pid_t pid, const struct iovec *local_iov,
 ssize_t process_vm_writev(pid_t pid, const struct iovec *local_iov,
                           unsigned long liovcnt, const struct iovec *remote_iov,
                           unsigned long riovcnt, unsigned long flags) {
+  if (flags != 0) {
+    errno = EINVAL;
+    return -1;
+  }
   return (ssize_t)syscall(__NR_process_vm_writev, pid, local_iov, liovcnt,
                           remote_iov, riovcnt, flags);
 }
@@ -172,22 +335,93 @@ pid_t wait4(pid_t pid, int *wstatus, int options, struct rusage *rusage) {
 
 /* ---- file syscalls ---- */
 
+static int compat_access_check(const struct stat *st, int mode, int use_effective) {
+  if (mode == F_OK) return 0;
+  uid_t uid = use_effective ? geteuid() : getuid();
+  gid_t gid = use_effective ? getegid() : getgid();
+  if (uid == 0) {
+    /* Linux: root can read/write; X_OK needs at least one execute bit for
+     * regular files, directories are always searchable. */
+    if ((mode & X_OK) && !S_ISDIR(st->st_mode) && (st->st_mode & 0111) == 0) {
+      errno = EACCES;
+      return -1;
+    }
+    return 0;
+  }
+  unsigned int bits;
+  if ((uid_t)st->st_uid == uid) {
+    bits = (st->st_mode >> 6) & 7;
+  } else if ((gid_t)st->st_gid == gid) {
+    bits = (st->st_mode >> 3) & 7;
+  } else {
+    int in_group = 0;
+    gid_t groups[64];
+    int ngroups = getgroups(64, groups);
+    for (int i = 0; i < ngroups; i++) {
+      if (groups[i] == (gid_t)st->st_gid) {
+        in_group = 1;
+        break;
+      }
+    }
+    bits = in_group ? ((st->st_mode >> 3) & 7) : (st->st_mode & 7);
+  }
+  unsigned int need = 0;
+  if (mode & R_OK) need |= 4;
+  if (mode & W_OK) need |= 2;
+  if (mode & X_OK) need |= 1;
+  if ((bits & need) != need) {
+    errno = EACCES;
+    return -1;
+  }
+  return 0;
+}
+
+static int compat_faccessat_impl(int dirfd, const char *pathname, int mode, int flags) {
+  if (mode != F_OK && (mode & ~(R_OK | W_OK | X_OK)) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (pathname == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  if (flags == 0) {
+    long r = syscall(__NR_faccessat, dirfd, pathname, mode);
+    if (r == 0) return 0;
+    if (errno != ENOSYS) return -1;
+    if (dirfd == AT_FDCWD) return access(pathname, mode);
+  }
+  struct stat st;
+  int r;
+  if ((flags & AT_EMPTY_PATH) && pathname[0] == '\0') {
+    if (dirfd == AT_FDCWD || dirfd < 0) {
+      errno = EBADF;
+      return -1;
+    }
+    r = fstat(dirfd, &st);
+  } else {
+    r = fstatat(dirfd, pathname, &st,
+                (flags & AT_SYMLINK_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0);
+  }
+  if (r != 0) return -1;
+  return compat_access_check(&st, mode, (flags & AT_EACCESS) != 0);
+}
+
 int faccessat(int dirfd, const char *pathname, int mode, int flags) {
-  if ((mode != F_OK && (mode & ~(R_OK | W_OK | X_OK)) != 0) ||
-      (mode != F_OK && (mode & (R_OK | W_OK | X_OK)) == 0)) {
-    errno = EINVAL;
-    return -1;
-  }
-  if (flags != 0) {
-    /* Match bionic API 24: AT_EACCESS and AT_SYMLINK_NOFOLLOW are unsupported. */
-    errno = EINVAL;
-    return -1;
-  }
-  long r = syscall(__NR_faccessat, dirfd, pathname, mode);
-  if (r == -1 && errno == ENOSYS && dirfd == AT_FDCWD) {
-    return access(pathname, mode);
-  }
-  return (int)r;
+  return compat_faccessat_impl(dirfd, pathname, mode, flags);
+}
+
+int faccessat2(int dirfd, const char *pathname, int mode, int flags) {
+  long r = syscall(__NR_faccessat2, dirfd, pathname, mode, flags);
+  if (r == 0) return 0;
+  if (errno != ENOSYS && errno != EINVAL) return -1;
+  /* Retry user-space for ENOSYS (kernel < 5.8).  EINVAL is re-validated by
+   * the helper so invalid mode/flags still fail with EINVAL. */
+  return compat_faccessat_impl(dirfd, pathname, mode, flags);
 }
 
 ssize_t readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
@@ -255,8 +489,69 @@ int fremovexattr(int fd, const char *name) {
 
 /* ---- LFS syscalls ---- */
 
+static ssize_t compat_sendfile_fallback(int out_fd, int in_fd, int64_t *offset, size_t count) {
+  if (count == 0) return 0;
+  size_t bufsize = count < 65536 ? count : 65536;
+  unsigned char *buf = (unsigned char *)malloc(bufsize);
+  if (buf == NULL) {
+    errno = ENOMEM;
+    return -1;
+  }
+  size_t total = 0;
+  int64_t in_pos = offset ? *offset : 0;
+  int failed = 0;
+  while (total < count) {
+    size_t want = count - total;
+    if (want > bufsize) want = bufsize;
+    ssize_t n;
+    if (offset) {
+      n = pread64(in_fd, buf, want, (off64_t)in_pos);
+    } else {
+      n = read(in_fd, buf, want);
+    }
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      failed = 1;
+      break;
+    }
+    if (n == 0) break;
+    size_t done = 0;
+    while (done < (size_t)n) {
+      ssize_t w = write(out_fd, buf + done, (size_t)n - done);
+      if (w < 0) {
+        if (errno == EINTR) continue;
+        failed = 1;
+        break;
+      }
+      if (w == 0) {
+        errno = EIO;
+        failed = 1;
+        break;
+      }
+      done += (size_t)w;
+    }
+    if (failed) break;
+    total += (size_t)n;
+    if (offset) {
+      in_pos += n;
+      *offset = in_pos;
+    }
+    if ((size_t)n < want) break;
+  }
+  int saved = errno;
+  free(buf);
+  if (failed && total == 0) {
+    errno = saved;
+    return -1;
+  }
+  return (ssize_t)total;
+}
+
 ssize_t sendfile64(int out_fd, int in_fd, int64_t *offset, size_t count) {
-  return (ssize_t)syscall(__NR_sendfile64, out_fd, in_fd, offset, count);
+  long r = syscall(__NR_sendfile64, out_fd, in_fd, offset, count);
+  if (r >= 0) return (ssize_t)r;
+  if (errno != ENOSYS) return -1;
+  return compat_sendfile_fallback(out_fd, in_fd, offset, count);
 }
 
 long arm_fallocate64(int fd, int mode, int64_t offset, int64_t len) {
@@ -283,8 +578,58 @@ long arm_fallocate64(int fd, int mode, int64_t offset, int64_t len) {
   return ret;
 }
 
+static int compat_zero_fill(int fd, int64_t offset, int64_t len) {
+  if (offset + len < offset) {
+    errno = EFBIG;
+    return -1;
+  }
+  unsigned char *zeros = (unsigned char *)calloc(1, 65536);
+  if (zeros == NULL) {
+    errno = ENOMEM;
+    return -1;
+  }
+  int64_t done = 0;
+  int failed = 0;
+  while (done < len) {
+    int64_t remain = len - done;
+    size_t chunk = remain > 65536 ? 65536 : (size_t)remain;
+    ssize_t w = pwrite64(fd, zeros, chunk, (off64_t)(offset + done));
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      failed = 1;
+      break;
+    }
+    if (w == 0) {
+      errno = EIO;
+      failed = 1;
+      break;
+    }
+    done += w;
+  }
+  int saved = errno;
+  free(zeros);
+  if (failed) {
+    errno = saved;
+    return -1;
+  }
+  return 0;
+}
+
 int fallocate64(int fd, int mode, int64_t offset, int64_t len) {
-  return (int)arm_fallocate64(fd, mode, offset, len);
+  if (offset < 0 || len <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  long r = arm_fallocate64(fd, mode, offset, len);
+  if (r == 0) return 0;
+  if (mode == 0 && (errno == ENOSYS || errno == EOPNOTSUPP)) {
+    return compat_zero_fill(fd, offset, len);
+  }
+  if (mode != 0 && (errno == ENOSYS || errno == EOPNOTSUPP)) {
+    errno = EOPNOTSUPP;
+    return -1;
+  }
+  return -1;
 }
 
 int fallocate(int fd, int mode, off_t offset, off_t len) {
@@ -292,26 +637,23 @@ int fallocate(int fd, int mode, off_t offset, off_t len) {
 }
 
 int posix_fadvise(int fd, off_t offset, off_t len, int advice) {
-  (void)offset; (void)len; (void)advice;
+  (void)offset; (void)len;
   if (fd < 0) return EBADF;
-  return 0; /* hint only; kernel 3.4 supports fadvise but this is safe */
+  if (advice < 0 || advice > 5) return EINVAL;
+  return 0; /* hint only; kernel 3.4 has fadvise, no-op is safe */
 }
 
 int posix_fadvise64(int fd, int64_t offset, int64_t len, int advice) {
-  (void)offset; (void)len; (void)advice;
+  (void)offset; (void)len;
   if (fd < 0) return EBADF;
+  if (advice < 0 || advice > 5) return EINVAL;
   return 0;
 }
 
 int posix_fallocate64(int fd, int64_t offset, int64_t len) {
   if (offset < 0 || len <= 0) return EINVAL;
-  struct stat64 st;
-  if (fstat64(fd, &st) != 0) return errno;
-  int64_t end = offset + len;
-  if (end < offset) return EFBIG;
-  if (st.st_size < end) {
-    if (ftruncate64(fd, (off64_t)end) != 0) return errno;
-  }
+  if (offset + len < offset) return EFBIG;
+  if (fallocate64(fd, 0, offset, len) != 0) return errno;
   return 0;
 }
 
@@ -339,7 +681,14 @@ int prlimit(pid_t pid, int resource, const struct rlimit *new_limit, struct rlim
   }
   if (old_limit != NULL) oldp = &old64;
   long r = syscall(__NR_prlimit64, pid, resource, newp, oldp);
-  if (r != 0) return -1;
+  if (r != 0) {
+    if (errno == ENOSYS && (pid == 0 || pid == getpid())) {
+      if (old_limit != NULL && getrlimit(resource, old_limit) != 0) return -1;
+      if (new_limit != NULL && setrlimit(resource, new_limit) != 0) return -1;
+      return 0;
+    }
+    return -1;
+  }
   if (old_limit != NULL) {
     old_limit->rlim_cur = (old64.cur > 0xffffffffULL) ? RLIM_INFINITY : (rlim_t)old64.cur;
     old_limit->rlim_max = (old64.max > 0xffffffffULL) ? RLIM_INFINITY : (rlim_t)old64.max;
@@ -349,12 +698,123 @@ int prlimit(pid_t pid, int resource, const struct rlimit *new_limit, struct rlim
 
 /* ---- sched affinity / cpu_set_t helpers ---- */
 
+static int compat_cpu_set_add(compat_cpu_set_t *mask, size_t cpusetsize, int cpu) {
+  if (cpu < 0) return 0;
+  size_t byte = (size_t)cpu >> 3;
+  if (byte >= cpusetsize || byte >= sizeof(*mask)) return 0;
+  ((unsigned char *)mask)[byte] |= (unsigned char)(1u << (cpu & 7));
+  return 1;
+}
+
+static int compat_parse_cpu_lines(const char *hex, const char *list,
+                                  compat_cpu_set_t *mask, size_t cpusetsize) {
+  int any = 0;
+  memset(mask, 0, cpusetsize < sizeof(*mask) ? cpusetsize : sizeof(*mask));
+  if (hex != NULL) {
+    while (*hex == ' ' || *hex == '\t') hex++;
+    uint64_t bits = 0;
+    int digits = 0;
+    while (*hex) {
+      int v;
+      if (*hex >= '0' && *hex <= '9') v = *hex - '0';
+      else if (*hex >= 'a' && *hex <= 'f') v = *hex - 'a' + 10;
+      else if (*hex >= 'A' && *hex <= 'F') v = *hex - 'A' + 10;
+      else break;
+      bits = (bits << 4) | (uint64_t)v;
+      digits++;
+      hex++;
+    }
+    if (digits > 0) {
+      any = 1;
+      for (int i = 0; i < 64; i++) {
+        if (bits & (1ULL << i)) compat_cpu_set_add(mask, cpusetsize, i);
+      }
+    }
+  }
+  if (!any && list != NULL) {
+    const char *p = list;
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != '\n') {
+      char *end = NULL;
+      long first = strtol(p, &end, 10);
+      if (end == p) break;
+      long last = first;
+      p = end;
+      if (*p == '-') {
+        p++;
+        last = strtol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+      }
+      if (first >= 0 && last >= first && last < 1024) {
+        any = 1;
+        for (long cpu = first; cpu <= last; cpu++)
+          compat_cpu_set_add(mask, cpusetsize, (int)cpu);
+      }
+      if (*p == ',') p++;
+      else break;
+    }
+  }
+  return any ? 0 : -1;
+}
+
+static int compat_getaffinity_proc(pid_t pid, size_t cpusetsize, compat_cpu_set_t *mask) {
+  char path[64];
+  if (pid == 0 || pid == getpid()) {
+    strcpy(path, "/proc/self/status");
+  } else {
+    snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+  }
+  FILE *fp = fopen(path, "r");
+  if (fp == NULL) return -1;
+  char line[512];
+  char hex[128];
+  char list[512];
+  hex[0] = '\0';
+  list[0] = '\0';
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    if (strncmp(line, "Cpus_allowed:", 13) == 0) {
+      const char *p = line + 13;
+      while (*p == ' ' || *p == '\t') p++;
+      size_t n = 0;
+      while (*p && *p != '\n' && *p != '\r' && n + 1 < sizeof(hex)) {
+        hex[n++] = *p++;
+      }
+      hex[n] = '\0';
+    } else if (strncmp(line, "Cpus_allowed_list:", 18) == 0) {
+      const char *p = line + 18;
+      while (*p == ' ' || *p == '\t') p++;
+      size_t n = 0;
+      while (*p && *p != '\n' && *p != '\r' && n + 1 < sizeof(list)) {
+        list[n++] = *p++;
+      }
+      list[n] = '\0';
+    }
+  }
+  fclose(fp);
+  return compat_parse_cpu_lines(hex[0] ? hex : NULL, list[0] ? list : NULL,
+                                mask, cpusetsize);
+}
+
 int sched_getaffinity(pid_t pid, size_t cpusetsize, compat_cpu_set_t *mask) {
+  if (mask == NULL || cpusetsize == 0) {
+    errno = EINVAL;
+    return -1;
+  }
   long r = syscall(__NR_sched_getaffinity, pid, cpusetsize, mask);
-  return (r < 0) ? -1 : 0;
+  if (r >= 0) return 0;
+  if (errno != ENOSYS && errno != EPERM) return -1;
+  int saved = errno;
+  if (compat_getaffinity_proc(pid, cpusetsize, mask) == 0) return 0;
+  errno = saved;
+  return -1;
 }
 
 int sched_setaffinity(pid_t pid, size_t cpusetsize, const compat_cpu_set_t *mask) {
+  if (mask == NULL || cpusetsize == 0) {
+    errno = EINVAL;
+    return -1;
+  }
   return (int)syscall(__NR_sched_setaffinity, pid, cpusetsize, mask);
 }
 

@@ -1,0 +1,112 @@
+/*
+ * ARMv7 link-resolution test for libandroid-compat.so.
+ *
+ * Cannot run on Ubuntu (bionic binaries need Android's linker/libc), but
+ * linking this DSO with --no-undefined against libandroid-compat.so plus
+ * API-17 system stubs verifies that every compatibility wrapper symbol
+ * exported by the shim is present, global and version-resolvable.
+ */
+#define COMPAT_REF(name) \
+  extern void compat_ref_##name(void) __asm__(#name);
+
+COMPAT_REF(accept4)
+COMPAT_REF(dup3)
+COMPAT_REF(epoll_create1)
+COMPAT_REF(pipe2)
+COMPAT_REF(inotify_init1)
+COMPAT_REF(eventfd)
+COMPAT_REF(eventfd2)
+COMPAT_REF(signalfd)
+COMPAT_REF(signalfd4)
+COMPAT_REF(timerfd_create)
+COMPAT_REF(timerfd_settime)
+COMPAT_REF(timerfd_gettime)
+COMPAT_REF(getrandom)
+COMPAT_REF(memfd_create)
+COMPAT_REF(execveat)
+COMPAT_REF(renameat2)
+COMPAT_REF(statx)
+COMPAT_REF(faccessat)
+COMPAT_REF(faccessat2)
+COMPAT_REF(copy_file_range)
+COMPAT_REF(sendfile64)
+COMPAT_REF(splice)
+COMPAT_REF(tee)
+COMPAT_REF(fallocate)
+COMPAT_REF(fallocate64)
+COMPAT_REF(posix_fallocate)
+COMPAT_REF(posix_fallocate64)
+COMPAT_REF(posix_fadvise)
+COMPAT_REF(posix_fadvise64)
+COMPAT_REF(prlimit)
+COMPAT_REF(sched_getaffinity)
+COMPAT_REF(sched_setaffinity)
+COMPAT_REF(setns)
+COMPAT_REF(unshare)
+COMPAT_REF(sethostname)
+COMPAT_REF(personality)
+COMPAT_REF(process_vm_readv)
+COMPAT_REF(process_vm_writev)
+COMPAT_REF(getauxval)
+COMPAT_REF(arc4random)
+COMPAT_REF(arc4random_buf)
+COMPAT_REF(arc4random_uniform)
+COMPAT_REF(getentropy)
+COMPAT_REF(pthread_cond_timedwait)
+COMPAT_REF(pthread_condattr_setclock)
+COMPAT_REF(pthread_mutex_timedlock)
+COMPAT_REF(pthread_spin_init)
+COMPAT_REF(pthread_spin_lock)
+COMPAT_REF(pthread_spin_unlock)
+
+void (*compat_link_test_refs[])(void) = {
+  compat_ref_accept4,
+  compat_ref_dup3,
+  compat_ref_epoll_create1,
+  compat_ref_pipe2,
+  compat_ref_inotify_init1,
+  compat_ref_eventfd,
+  compat_ref_eventfd2,
+  compat_ref_signalfd,
+  compat_ref_signalfd4,
+  compat_ref_timerfd_create,
+  compat_ref_timerfd_settime,
+  compat_ref_timerfd_gettime,
+  compat_ref_getrandom,
+  compat_ref_memfd_create,
+  compat_ref_execveat,
+  compat_ref_renameat2,
+  compat_ref_statx,
+  compat_ref_faccessat,
+  compat_ref_faccessat2,
+  compat_ref_copy_file_range,
+  compat_ref_sendfile64,
+  compat_ref_splice,
+  compat_ref_tee,
+  compat_ref_fallocate,
+  compat_ref_fallocate64,
+  compat_ref_posix_fallocate,
+  compat_ref_posix_fallocate64,
+  compat_ref_posix_fadvise,
+  compat_ref_posix_fadvise64,
+  compat_ref_prlimit,
+  compat_ref_sched_getaffinity,
+  compat_ref_sched_setaffinity,
+  compat_ref_setns,
+  compat_ref_unshare,
+  compat_ref_sethostname,
+  compat_ref_personality,
+  compat_ref_process_vm_readv,
+  compat_ref_process_vm_writev,
+  compat_ref_getauxval,
+  compat_ref_arc4random,
+  compat_ref_arc4random_buf,
+  compat_ref_arc4random_uniform,
+  compat_ref_getentropy,
+  compat_ref_pthread_cond_timedwait,
+  compat_ref_pthread_condattr_setclock,
+  compat_ref_pthread_mutex_timedlock,
+  compat_ref_pthread_spin_init,
+  compat_ref_pthread_spin_lock,
+  compat_ref_pthread_spin_unlock,
+};

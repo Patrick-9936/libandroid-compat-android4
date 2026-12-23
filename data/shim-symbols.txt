@@ -76,6 +76,7 @@ cfsetospeed
 cfsetspeed
 clearerr_unlocked
 clock_getcpuclockid
+copy_file_range
 dprintf
 dup3
 duplocale
@@ -86,9 +87,13 @@ error_at_line
 error_message_count
 error_one_per_line
 error_print_progname
+eventfd
+eventfd2
+execveat
 execvpe
 explicit_bzero
 faccessat
+faccessat2
 fallocate
 fallocate64
 feof_unlocked
@@ -127,6 +132,7 @@ getpagesize
 getprogname
 getpwnam_r
 getpwuid_r
+getrandom
 getsid
 getxattr
 grantpt
@@ -159,6 +165,7 @@ mbsnrtowcs
 mbsrtowcs
 mbstowcs
 mbtowc
+memfd_create
 mkfifo
 mkfifoat
 mknodat
@@ -172,6 +179,7 @@ open_memstream
 openat64
 openpty
 personality
+pipe2
 posix_fadvise
 posix_fadvise64
 posix_fallocate
@@ -204,6 +212,7 @@ readdir64_r
 readlinkat
 recvmmsg
 removexattr
+renameat2
 sched_getaffinity
 sched_setaffinity
 sendfile64
@@ -220,10 +229,12 @@ sigfillset
 sigismember
 signal
 signalfd
+signalfd4
 sigqueue
 splice
 srandom
 statvfs
+statx
 stderr
 stdin
 stdout
