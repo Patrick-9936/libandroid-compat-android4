@@ -1,0 +1,19 @@
+# Local build / reference data / large downloads
+/api17-sysroot/
+/bootstrap*.zip
+/audit-*.json
+/tree*.json
+/linker422.cpp
+/refs/
+/bionic-4.2.2-Android.mk
+/audit_elf.py
+/fetch_ndk_headers.py
+/fetch_ndk_platform.py
+/build/
+/build-dev/
+/build_tmp*
+/dist/
+/__pycache__/
+*.o
+*.so
+*.tmp

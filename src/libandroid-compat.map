@@ -1,0 +1,14 @@
+/*
+ * Export every public compatibility entry point under the API-24 bionic
+ * version name "LIBC".  Versioned references such as
+ * __register_atfork@LIBC then resolve against this DSO on bionic linkers
+ * that understand ELF symbol versioning; the Android 4.2.2 linker ignores
+ * version sections and matches by base symbol name (DT_HASH).
+ */
+LIBC {
+  global: *;
+  local:
+    __bss_start;
+    _edata;
+    _end;
+};

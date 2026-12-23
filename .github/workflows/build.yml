@@ -1,0 +1,121 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BOOTSTRAP_TAG: bootstrap-2025.05.18-r1+apt.android-7
+  BOOTSTRAP_URL: https://github.com/termux/termux-packages/releases/download/bootstrap-2025.05.18-r1%2Bapt.android-7/bootstrap-arm.zip
+  BOOTSTRAP_SHA256: cb0a58fcba4cdc8d1d0109f055cd5396befc8231269bea8e07a36aee3cf8d939
+  RELEASE_TAG: compat-v0.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build and audit dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang lld python3-pyelftools unzip curl binutils
+          clang --version
+          ld.lld --version
+          python3 -c 'import elftools; print("pyelftools OK")'
+
+      - name: Fetch Android NDK r10e API-17 sysroot
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch_api17_sysroot.py --out api17-sysroot
+
+      - name: Build libandroid-compat.so
+        run: |
+          set -euo pipefail
+          ./build.sh
+
+      - name: Verify ELF statically
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp build/libandroid-compat.so dist/libandroid-compat.so
+          cp data/shim-symbols.txt dist/symbols.txt
+          python3 scripts/verify_shim.py \
+            --shim dist/libandroid-compat.so \
+            --sysroot api17-sysroot \
+            --symbols data/api17-symbols.txt \
+            --expected data/shim-symbols.txt
+          (cd dist && sha256sum libandroid-compat.so > libandroid-compat.so.sha256)
+          readelf -h -l -d -V dist/libandroid-compat.so > dist/elf-info.txt
+          readelf --dyn-syms -W dist/libandroid-compat.so > dist/dynsym.txt
+          readelf -r -W dist/libandroid-compat.so > dist/relocs.txt
+          cat dist/libandroid-compat.so.sha256
+
+      - name: Audit stock Termux bootstrap against API 17
+        run: |
+          set -euo pipefail
+          curl -fsSL -o bootstrap-arm.zip "$BOOTSTRAP_URL"
+          echo "$BOOTSTRAP_SHA256  bootstrap-arm.zip" | sha256sum -c -
+          rm -rf bootstrap && mkdir bootstrap
+          unzip -q bootstrap-arm.zip -d bootstrap
+          python3 scripts/audit_elf.py bootstrap \
+            --shim dist/libandroid-compat.so \
+            --json dist/audit-report.json \
+            --fail-on-uncovered | tee dist/audit-report.txt
+          python3 - <<'PY'
+          import json
+          d = json.load(open('dist/audit-report.json'))
+          with open('dist/covered-symbols.txt', 'w') as f:
+              f.write('\n'.join(d['shim_covered']) + '\n')
+          print(f"covered={len(d['shim_covered'])} uncovered={len(d['shim_uncovered'])}")
+          assert not d['shim_uncovered']
+          PY
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libandroid-compat-compat-v0.1
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          cat > "$notes" <<EOF
+          libandroid-compat v0.1 for Android 4.2.2 (API 17), ARMv7 (armeabi-v7a, softfp).
+
+          Static audit of stock Termux bootstrap $BOOTSTRAP_TAG:
+          - 300 ARM ELF objects audited (installed-tests excluded)
+          - 185 symbols missing from API-17/lib bundled libs
+          - 185/185 covered by libandroid-compat.so (0 uncovered)
+          - 286 exported compatibility symbols total (versioned @@LIBC)
+
+          Assets:
+          - libandroid-compat.so (armeabi-v7a, API-17-linked LD_PRELOAD shim)
+          - libandroid-compat.so.sha256
+          - audit-report.txt / audit-report.json / covered-symbols.txt
+          - symbols.txt (all exported symbols)
+          - elf-info.txt / dynsym.txt / relocs.txt
+
+          Build: GitHub Actions, scripts/build.sh (clang + ld.lld + NDK r10e API-17 sysroot).
+          Integration and caveats: README.md.
+          EOF
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "libandroid-compat compat-v0.1" \
+              --notes-file "$notes"
+          fi
