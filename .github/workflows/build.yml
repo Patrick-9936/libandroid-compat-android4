@@ -13,7 +13,7 @@ env:
   BOOTSTRAP_TAG: bootstrap-2025.05.18-r1+apt.android-7
   BOOTSTRAP_URL: https://github.com/termux/termux-packages/releases/download/bootstrap-2025.05.18-r1%2Bapt.android-7/bootstrap-arm.zip
   BOOTSTRAP_SHA256: cb0a58fcba4cdc8d1d0109f055cd5396befc8231269bea8e07a36aee3cf8d939
-  RELEASE_TAG: compat-v0.1
+  RELEASE_TAG: compat-v0.2
 
 jobs:
   build:
@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           ./build.sh
 
-      - name: Verify ELF statically
+      - name: Verify ELF statically (strong undefined symbols vs API-17 exports)
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -50,8 +50,47 @@ jobs:
           python3 scripts/verify_shim.py \
             --shim dist/libandroid-compat.so \
             --sysroot api17-sysroot \
-            --symbols data/api17-symbols.txt \
+            --api-exports data/api-exports/17 \
             --expected data/shim-symbols.txt
+          # Explicit extraction check: every strong U symbol must be in API-17 exports or local defs.
+          python3 - <<'PY'
+          import os, re, subprocess
+          shim = 'dist/libandroid-compat.so'
+          api_dir = 'data/api-exports/17'
+          api = set()
+          for fn in os.listdir(api_dir):
+              if fn.endswith('.txt'):
+                  for line in open(os.path.join(api_dir, fn), errors='replace'):
+                      s = line.strip()
+                      if s and not s.startswith('Type:'):
+                          api.add(s)
+          out = subprocess.check_output(['readelf', '--dyn-syms', '-W', shim], text=True)
+          defined, strong, weak = set(), set(), set()
+          for line in out.splitlines():
+              m = re.match(r'\s*\d+:\s+[0-9a-fA-F]+\s+\d+\s+\S+\s+(\S+)\s+\S+\s+(\S+)\s*(.*)$', line)
+              if not m:
+                  continue
+              bind, ndx, name = m.groups()
+              name = name.strip().split('@')[0]
+              if not name:
+                  continue
+              if ndx == 'UND':
+                  if bind == 'WEAK':
+                      weak.add(name)
+                  elif bind in ('GLOBAL', 'UNIQUE', 'GNU_UNIQUE'):
+                      strong.add(name)
+              elif bind in ('GLOBAL', 'WEAK', 'UNIQUE', 'GNU_UNIQUE'):
+                  defined.add(name)
+          uncovered = sorted(strong - api - defined)
+          weak_uncovered = sorted(weak - api - defined)
+          print(f"strong undefined: {len(strong)} covered={len(strong)-len(uncovered)} uncovered={len(uncovered)}")
+          # Only pthread_atfork is expected weak; it is present in API-17 exports.
+          print(f"weak undefined: {len(weak)} {sorted(weak)} uncovered={len(weak_uncovered)}")
+          if uncovered:
+              raise SystemExit("FATAL: strong undefined symbols absent from API-17 exports: " + ", ".join(uncovered))
+          if weak_uncovered and weak_uncovered != ['pthread_atfork']:
+              raise SystemExit("FATAL: unexpected weak undefined symbols: " + ", ".join(weak_uncovered))
+          PY
           (cd dist && sha256sum libandroid-compat.so > libandroid-compat.so.sha256)
           readelf -h -l -d -V dist/libandroid-compat.so > dist/elf-info.txt
           readelf --dyn-syms -W dist/libandroid-compat.so > dist/dynsym.txt
@@ -81,7 +120,7 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libandroid-compat-compat-v0.1
+          name: libandroid-compat-compat-v0.2
           path: dist/
           if-no-files-found: error
 
@@ -93,13 +132,24 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/release-notes.md"
           cat > "$notes" <<EOF
-          libandroid-compat v0.1 for Android 4.2.2 (API 17), ARMv7 (armeabi-v7a, softfp).
+          libandroid-compat v0.2 for Android 4.2.2 (API 17), ARMv7 (armeabi-v7a, softfp).
+
+          v0.2 fix: removed unresolved strong symbol __pthread_cond_timedwait
+          (not exported by API-17 libc). CLOCK_REALTIME pthread_cond_timedwait
+          now uses dlsym(RTLD_NEXT, ...) cached via pthread_once, with a
+          realtime-to-monotonic fallback via pthread_cond_timedwait_monotonic_np.
+
+          Static verification:
+          - 126 strong undefined symbols, 126 covered by authoritative API-17
+            export lists / shim defs, 0 uncovered
+          - 286 exported compatibility symbols, all @@LIBC
+          - DT_HASH + DT_GNU_HASH, NEEDED = libc/libm/libdl/liblog
 
           Static audit of stock Termux bootstrap $BOOTSTRAP_TAG:
           - 300 ARM ELF objects audited (installed-tests excluded)
-          - 185 symbols missing from API-17/lib bundled libs
-          - 185/185 covered by libandroid-compat.so (0 uncovered)
-          - 286 exported compatibility symbols total (versioned @@LIBC)
+          - 1317 authoritative API-17 reference symbols
+          - 148 symbols missing from API-17/bundled libs
+          - 148/148 covered by libandroid-compat.so (0 uncovered)
 
           Assets:
           - libandroid-compat.so (armeabi-v7a, API-17-linked LD_PRELOAD shim)
@@ -109,7 +159,7 @@ jobs:
           - elf-info.txt / dynsym.txt / relocs.txt
 
           Build: GitHub Actions, scripts/build.sh (clang + ld.lld + NDK r10e API-17 sysroot).
-          Integration and caveats: README.md.
+          Integration and caveats: README.md. Previous compat-v0.1 release kept intact.
           EOF
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --clobber

@@ -9,19 +9,29 @@ Linux 3.4-era kernel.
 Built and statically verified by GitHub Actions on `ubuntu-latest`
 (`clang` + `ld.lld` + Android NDK r10e API-17 linker stubs).
 
-## Release `compat-v0.1`
+## Release `compat-v0.2`
 
 Release URL:
-<https://github.com/Patrick-9936/libandroid-compat-android4/releases/tag/compat-v0.1>
+<https://github.com/Patrick-9936/libandroid-compat-android4/releases/tag/compat-v0.2>
 
 Assets:
 
 - `libandroid-compat.so` - armeabi-v7a, linked against API-17 stubs only
 - `libandroid-compat.so.sha256`
 - `audit-report.txt`, `audit-report.json` - bootstrap audit output
-- `covered-symbols.txt` - 185 bootstrap-referenced symbols covered
+- `covered-symbols.txt` - 148 bootstrap-referenced symbols covered
 - `symbols.txt` - all 286 exported compatibility symbols
 - `elf-info.txt`, `dynsym.txt`, `relocs.txt` - static ELF verification dumps
+
+v0.2 fix: removed the unresolved strong symbol `__pthread_cond_timedwait`
+(not exported by Android API 17 bionic).  `pthread_cond_timedwait` for
+`CLOCK_REALTIME` now resolves libc's real `pthread_cond_timedwait` via
+`dlsym(RTLD_NEXT, ...)`, cached with `pthread_once`, and falls back to
+converting the realtime deadline to `CLOCK_MONOTONIC` and calling
+`pthread_cond_timedwait_monotonic_np` if the lookup fails.  CI now checks
+every strong undefined symbol in `libandroid-compat.so` against the
+authoritative API-17 export lists and fails on any uncovered symbol.
+The `compat-v0.1` release remains available; do not use it on device.
 
 ## Coverage
 
@@ -32,55 +42,52 @@ Audit target: stock Termux `bootstrap-2025.05.18-r1+apt.android-7`
 | Metric | Count |
 |---|---:|
 | ARM ELF objects audited (installed-tests excluded) | 300 |
-| API-17 reference symbols | 1932 |
-| Symbols missing from API-17 + bundled libs | 185 |
-| Missing symbols covered by `libandroid-compat.so` | 185 / 185 |
+| API-17 reference symbols (authoritative exports) | 1317 |
+| Symbols missing from API-17 + bundled libs | 148 |
+| Missing symbols covered by `libandroid-compat.so` | 148 / 148 |
 | Uncovered missing symbols | 0 |
+| Strong undefined symbols in shim | 126 |
+| Strong undefined symbols uncovered by API-17/shim | 0 |
 | Exported compatibility symbols in shim | 286 |
 
-The 286 exports include the 185 symbols referenced by this bootstrap plus
-101 additional API 18-24 entry points used by other Termux packages
-(see `data/shim-symbols.txt`).  Every export is versioned `@@LIBC`; the
-`.so` includes both SysV `DT_HASH` (required by the Android 4.2.2 linker)
-and `DT_GNU_HASH` (newer linkers).
+The 286 exports include the 148 symbols referenced by this bootstrap plus
+138 additional API 17-24 entry points used by other Termux packages
+(see `data/shim-symbols.txt`).  API-17 export lists are vendored in
+`data/api-exports/17/` (libc, libm, libdl, liblog, libandroid, libz).
+Every export is versioned `@@LIBC`; the `.so` includes both SysV `DT_HASH`
+(required by the Android 4.2.2 linker) and `DT_GNU_HASH` (newer linkers).
 
-Covered symbols referenced by the 2025.05.18 bootstrap (185):
+Covered bootstrap-missing symbols referenced by the 2025.05.18 bootstrap (148):
 
 ```text
-__FD_CLR_chk __FD_ISSET_chk __FD_SET_chk __android_log_buf_write __cmsg_nxthdr
-__ctype_get_mb_cur_max __fpending __fpurge __fread_chk __fsetlocking
-__fwrite_chk __gnu_basename __gnu_strerror_r __libc_current_sigrtmax
-__libc_current_sigrtmin __memcpy_chk __memmove_chk __memrchr_chk __open_2
-__openat_2 __poll_chk __read_chk __readlink_chk __readlinkat_chk
-__register_atfork __sched_cpualloc __sched_cpucount __sched_cpufree
-__stpcpy_chk __strcat_chk __strchr_chk __strcpy_chk __strlen_chk
-__strrchr_chk __umask_chk __vsnprintf_chk __vsprintf_chk __write_chk
-accept4 android_set_abort_message atof c32rtomb clearerr_unlocked
+__FD_CLR_chk __FD_ISSET_chk __FD_SET_chk __cmsg_nxthdr __ctype_get_mb_cur_max
+__fpending __fpurge __fread_chk __fsetlocking __fwrite_chk __gnu_basename
+__gnu_strerror_r __libc_current_sigrtmax __libc_current_sigrtmin
+__memrchr_chk __poll_chk __read_chk __readlink_chk __readlinkat_chk
+__register_atfork __stpcpy_chk __strchr_chk __strrchr_chk __umask_chk
+__write_chk accept4 android_set_abort_message atof c32rtomb clearerr_unlocked
 clock_getcpuclockid dprintf endmntent epoll_create1 error error_at_line
-faccessat fallocate64 feof_unlocked ferror_unlocked fgetpos64 fgetxattr
-flistxattr fmemopen forkpty freeifaddrs freelocale fremovexattr fseeko64
-fsetpos64 fsetxattr fstatvfs ftello64 futimens getauxval getdelim getgrnam_r
-getifaddrs getline getpagesize getprogname getpwnam_r getpwuid_r getsid
-getxattr grantpt imaxdiv in6addr_any iswalpha_l iswblank_l iswcntrl_l
-iswdigit_l iswlower_l iswprint_l iswpunct_l iswspace_l iswupper_l
-iswxdigit_l lgetxattr linkat listxattr llistxattr localeconv lsetxattr
-mbrtoc32 mbsnrtowcs mbtowc mkfifo mkfifoat mknodat mkostemp mmap64 newlocale
-nftw open64 open_memstream openpty personality posix_fadvise posix_fadvise64
-posix_fallocate64 posix_madvise posix_openpt prlimit process_vm_readv
-pthread_condattr_setclock pthread_mutex_timedlock pthread_spin_destroy
-pthread_spin_init pthread_spin_lock pthread_spin_unlock rand_r random
-readdir64 readlinkat recvmmsg sched_getaffinity sched_setaffinity sendfile64
-sendmmsg sethostname setmntent setns setxattr sigaddset sigdelset
-sigemptyset sigfillset sigismember signal signalfd sigqueue splice srandom
-statvfs stderr stdin stdout stpcpy stpncpy strchrnul strcoll_l strftime_l
-strtof strtold strtold_l strtoll_l strtoull_l strxfrm_l symlinkat tdelete
-tdestroy tfind timegm timerfd_create timerfd_settime towlower_l towupper_l
-tsearch twalk unshare uselocale wait4 wcscoll_l wcsnrtombs wcstof wcstold
+fallocate64 feof_unlocked ferror_unlocked fgetpos64 fmemopen forkpty
+freeifaddrs freelocale fseeko64 fsetpos64 fstatvfs ftello64 futimens
+getauxval getdelim getgrnam_r getifaddrs getline getpagesize getprogname
+grantpt imaxdiv in6addr_any iswalpha_l iswblank_l iswcntrl_l iswdigit_l
+iswlower_l iswprint_l iswpunct_l iswspace_l iswupper_l iswxdigit_l linkat
+localeconv mbrtoc32 mbsnrtowcs mbtowc mkfifo mkfifoat mknodat mkostemp
+mmap64 newlocale open64 open_memstream openpty posix_fadvise
+posix_fadvise64 posix_fallocate64 posix_madvise posix_openpt prlimit
+process_vm_readv pthread_condattr_setclock pthread_mutex_timedlock
+pthread_spin_destroy pthread_spin_init pthread_spin_lock pthread_spin_unlock
+rand_r random readdir64 readlinkat recvmmsg sendfile64 sendmmsg sethostname
+setmntent setns sigaddset sigdelset sigemptyset sigfillset sigismember
+signal signalfd sigqueue splice srandom statvfs stderr stdin stdout stpcpy
+stpncpy strchrnul strcoll_l strftime_l strtof strtold strtold_l strtoll_l
+strtoull_l strxfrm_l symlinkat timerfd_create timerfd_settime towlower_l
+towupper_l twalk uselocale wait4 wcscoll_l wcsnrtombs wcstof wcstold
 wcstoll wcstoull wcsxfrm_l wctomb wmempcpy
 ```
 
-Additional implemented symbols (not referenced by this bootstrap) include
-`arc4random`, `arc4random_buf`, `arc4random_uniform`, `getentropy`,
+Additional implemented symbols (not in the 148 bootstrap-missing set)
+include `arc4random`, `arc4random_buf`, `arc4random_uniform`, `getentropy`,
 `explicit_bzero`, `__strchrnul`, `__gnu_strtod`, the remaining fortify
 `__*_chk`/`__FD_*_chk` wrappers, `__snprintf_chk`/`__sprintf_chk`,
 `__strncpy_chk2`/`__stpncpy_chk2`, locale/wide-char functions, `ppoll`,
@@ -110,8 +117,12 @@ Set `SYSROOT=/path` to reuse an existing API-17 sysroot.  The build uses:
 
 Static verification (`scripts/verify_shim.py`) checks ELF32 ARM ET_DYN,
 SONAME, NEEDED list, DT_HASH + DT_GNU_HASH, absence of DT_TEXTREL/RPATH,
-all 286 exports present and `@@LIBC`-versioned, and that every strong
-undefined symbol of the shim is exported by one of the API-17 NEEDED libs.
+all 286 exports present and `@@LIBC`-versioned, and extracts every strong
+undefined symbol with `readelf --dyn-syms -W` and requires it to be
+exported by the authoritative API-17 lists in `data/api-exports/17/`
+(libc, libm, libdl, liblog, libandroid, libz) or defined by the shim.
+CI fails on any uncovered strong undefined symbol.  Current result:
+126 strong undefined symbols, 126 covered, 0 uncovered.
 
 ## Reproduce the audit
 
@@ -130,7 +141,8 @@ python3 scripts/audit_elf.py bootstrap \
 `audit_elf.py` requires `pyelftools`.  It audits every ARM ELF object in the
 extracted bootstrap (excluding `libexec/installed-tests`), resolves
 undefined globals against the transitive `DT_NEEDED` closure plus the
-API-17 symbol list (`data/api17-symbols.txt`), resolves `lib/bash/*.so`
+API-17 symbol list (`data/api17-symbols.txt`, generated from the vendored
+authoritative exports in `data/api-exports/17/`), resolves `lib/bash/*.so`
 against `bin/bash`, and reports the subset not provided by either.  The
 CI workflow runs this on every push and publishes the report with the
 release.
@@ -246,7 +258,12 @@ runtime test was run.  Known caveats:
   is approximate.
 - **pthreads**: supported condvar clock attributes and spinlocks are
   emulated around API-17 bionic primitives; mixed API-24/API-17 pthread
-  object layout assumptions should be checked on device.
+  object layout assumptions should be checked on device.  The
+  `CLOCK_REALTIME` `pthread_cond_timedwait` path forwards to libc's
+  `pthread_cond_timedwait` via `dlsym(RTLD_NEXT, ...)`; if that lookup
+  fails it falls back to a realtime-to-monotonic deadline conversion around
+  `pthread_cond_timedwait_monotonic_np`.  The monotonic path uses
+  `pthread_cond_timedwait_monotonic_np` directly.
 - **Linker details**: AOSP 4.2.2 `linker.cpp` ignores ELF symbol versions
   and uses `DT_HASH` only; this shim ships both SysV and GNU hashes and
   `@@LIBC` version definitions so it also works on newer bionic linkers.

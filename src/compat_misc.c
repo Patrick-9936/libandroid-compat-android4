@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <dlfcn.h>
 #include <android/log.h>
 
 /* ---- signal set helpers (API-17 only has static inline versions) ---- */
@@ -169,8 +170,16 @@ pid_t compat_tcgetsid(int fd) {
 
 /* ---- pthread helpers ---- */
 
-extern int __pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *, clockid_t);
+typedef int (*compat_cond_timedwait_fn)(pthread_cond_t *, pthread_mutex_t *,
+                                        const struct timespec *);
 extern int pthread_cond_timedwait_monotonic_np(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+
+static compat_cond_timedwait_fn g_real_cond_timedwait;
+static pthread_once_t g_real_cond_timedwait_once = PTHREAD_ONCE_INIT;
+
+static void resolve_real_cond_timedwait(void) {
+  g_real_cond_timedwait = (compat_cond_timedwait_fn)dlsym(RTLD_NEXT, "pthread_cond_timedwait");
+}
 
 /* Encode clock id in bits 8+ of pthread_condattr_t (long); bit 0 is pshared. */
 #define ATTR_CLOCK(attr) ((clockid_t)(((unsigned long)(attr) >> 8) & 0xff))
@@ -288,7 +297,34 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
   if (cond_lookup(cond) == CLOCK_MONOTONIC) {
     return pthread_cond_timedwait_monotonic_np(cond, mutex, abstime);
   }
-  return __pthread_cond_timedwait(cond, mutex, abstime, CLOCK_REALTIME);
+  pthread_once(&g_real_cond_timedwait_once, resolve_real_cond_timedwait);
+  compat_cond_timedwait_fn real_fn = g_real_cond_timedwait;
+  if (real_fn != NULL) {
+    return real_fn(cond, mutex, abstime);
+  }
+  /* Fallback if RTLD_NEXT lookup is unavailable: convert the realtime
+   * deadline to a CLOCK_MONOTONIC deadline and use API-17 bionic's
+   * monotonic timedwait. */
+  if (cond == NULL || mutex == NULL || abstime == NULL ||
+      abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L) {
+    return EINVAL;
+  }
+  struct timespec now_rt, now_mono, mono;
+  if (clock_gettime(CLOCK_REALTIME, &now_rt) != 0 ||
+      clock_gettime(CLOCK_MONOTONIC, &now_mono) != 0) {
+    return errno != 0 ? errno : EINVAL;
+  }
+  int64_t rel_ns = ((int64_t)abstime->tv_sec - (int64_t)now_rt.tv_sec) * 1000000000LL +
+                   ((int64_t)abstime->tv_nsec - (int64_t)now_rt.tv_nsec);
+  int64_t mono_ns = (int64_t)now_mono.tv_sec * 1000000000LL + (int64_t)now_mono.tv_nsec;
+  if (rel_ns > 0) {
+    mono_ns += rel_ns;
+  } else if (mono_ns > 0) {
+    mono_ns -= 1;  /* already expired: ensure deadline is in the past */
+  }
+  mono.tv_sec = (time_t)(mono_ns / 1000000000LL);
+  mono.tv_nsec = (long)(mono_ns % 1000000000LL);
+  return pthread_cond_timedwait_monotonic_np(cond, mutex, &mono);
 }
 
 int pthread_mutex_timedlock(pthread_mutex_t *mutex, const struct timespec *abstime) {

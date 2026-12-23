@@ -5,9 +5,9 @@ Usage:
   audit_elf.py <dir> [--shim libandroid-compat.so] [--fail-on-uncovered]
                      [--json report.json] [--verbose] [--include-tests]
 
-The API-17 symbol list lives in data/api17-symbols.txt (derived from the
-NDK r10e platforms/android-17/arch-arm/usr/lib stubs, cross-checked against
-AOSP android-4.2.2_r1 bionic sources).
+The API-17 symbol list lives in data/api17-symbols.txt (generated from the
+vendored authoritative export lists in data/api-exports/17/*.txt: libc,
+libm, libdl, liblog, libandroid, libz).
 
 Notes:
   * API-17 bionic has no symbol versioning in its linker, so @LIBC versions

@@ -54,7 +54,7 @@ done
 python3 "$ROOT/scripts/verify_shim.py" \
   --shim "$BUILD/libandroid-compat.so" \
   --sysroot "$SYSROOT" \
-  --symbols "$ROOT/data/api17-symbols.txt" \
+  --api-exports "$ROOT/data/api-exports/17" \
   --expected "$ROOT/data/shim-symbols.txt"
 
 echo "build: OK: $BUILD/libandroid-compat.so ($(wc -c < "$BUILD/libandroid-compat.so") bytes)"

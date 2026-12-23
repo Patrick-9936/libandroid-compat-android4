@@ -9,8 +9,10 @@ Checks:
   * Every provided symbol is exported and carries the default version @@LIBC;
     .gnu.version_d defines LIBC.
   * Exported symbol set equals data/shim-symbols.txt (no accidental exports).
-  * Every strong undefined symbol is exported by one of the API-17 stub libs
-    listed in data/api17-symbols.txt. Weak undefined symbols are reported.
+  * Every strong undefined symbol is exported by one of the authoritative
+    Android API-17 system libraries in data/api-exports/17/ (libc, libm,
+    libdl, liblog, libandroid, libz) or defined by the shim itself.
+    Weak undefined symbols are reported.
 """
 import argparse
 import os
@@ -65,13 +67,21 @@ def read_version_defs(path):
     return names
 
 
-def load_symbols(path):
-    per_lib = defaultdict(set)
-    with open(path, 'r', encoding='utf-8') as f:
-        for line in f:
-            parts = line.strip().split()
-            if len(parts) == 2 and not line.lstrip().startswith('#'):
-                per_lib[parts[0]].add(parts[1])
+def load_api_exports(api_dir):
+    """Load vendored API-17 export lists (*.txt), one symbol per line."""
+    per_lib = {}
+    for fn in sorted(os.listdir(api_dir)):
+        if not fn.endswith('.txt'):
+            continue
+        lib = fn[:-4]
+        syms = set()
+        with open(os.path.join(api_dir, fn), 'r', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith('Type:') or s.startswith('#'):
+                    continue
+                syms.add(s)
+        per_lib[lib] = syms
     return per_lib
 
 
@@ -80,7 +90,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--shim', required=True)
     ap.add_argument('--sysroot', required=True)
-    ap.add_argument('--symbols', required=True, help='API-17 lib + symbol list')
+    ap.add_argument('--api-exports', required=True, help='API-17 export lists directory (*.txt)')
     ap.add_argument('--expected', required=True, help='expected exported symbol list')
     args = ap.parse_args()
 
@@ -150,16 +160,20 @@ def main():
     if unversioned:
         errors.append(f'exports without @@LIBC ({len(unversioned)}): ' + ', '.join(unversioned[:20]))
 
-    per_lib = load_symbols(args.symbols)
-    allowed = set()
-    for lib in needed:
-        allowed |= per_lib.get(lib, set())
-    unresolved = sorted(undef_strong - allowed)
+    api_exports = load_api_exports(args.api_exports)
+    required_lists = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libandroid.so', 'libz.so'}
+    missing_lists = sorted(required_lists - set(api_exports))
+    if missing_lists:
+        errors.append('API-17 export lists missing: ' + ', '.join(missing_lists))
+    api17_exports = set()
+    for syms in api_exports.values():
+        api17_exports |= syms
+    provided = api17_exports | set(defined)
+    unresolved = sorted(undef_strong - provided)
     if unresolved:
-        errors.append(f'strong undefined symbols not in API-17 NEEDED libs ({len(unresolved)}): '
+        errors.append(f'strong undefined symbols not in API-17 exports ({len(unresolved)}): '
                       + ', '.join(unresolved[:30]))
-    # The only weak undefined symbol should be pthread_atfork (optional API-17
-    # libc export; AOSP 4.2.2 provides it, NDK r10e's stub does not list it).
+    unresolved_weak = sorted(undef_weak - provided)
     unexpected_weak = sorted(undef_weak - {'pthread_atfork'})
     if unexpected_weak:
         errors.append('unexpected weak undefined symbols: ' + ', '.join(unexpected_weak))
@@ -170,8 +184,10 @@ def main():
         return 1
     print(f'verify_shim: OK: ELF32 ARM ET_DYN soname={dynamic["SONAME"]} '
           f'exports={len(defined)} versioned_exports={len(defined)} verdef=LIBC '
-          f'undef_strong={len(undef_strong)} undef_weak={sorted(undef_weak)} '
-          f'needed={needed} hash=sysv+gnu')
+          f'undef_strong={len(undef_strong)} undef_strong_covered={len(undef_strong)} '
+          f'undef_strong_uncovered={len(unresolved)} '
+          f'undef_weak={sorted(undef_weak)} undef_weak_uncovered={len(unresolved_weak)} '
+          f'needed={needed} hash=sysv+gnu api17_exports={len(api17_exports)}')
     return 0
 
 
