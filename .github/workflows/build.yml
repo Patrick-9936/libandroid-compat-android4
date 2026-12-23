@@ -147,7 +147,7 @@ jobs:
 
           v0.4 NEON-free hardening for SM-T110 / API-17 emulator (VFPv3-D16, no NEON):
           - Mapping-aware Capstone scan of every executable section: 0 NEON /
-            Advanced SIMD instructions (ARM mode, Thumb mode, $d literal pools
+            Advanced SIMD instructions (ARM mode, Thumb mode, \$d literal pools
             skipped); .ARM.attributes has no Advanced_SIMD_arch/NEON tag.
           - Build uses -mfpu=vfpv3-d16 (clang driver selects -neon, VFP only)
             plus -fno-vectorize -fno-slp-vectorize.
