@@ -27,11 +27,23 @@ mkdir -p "$BUILD/obj"
 # The shim is a standalone DSO linked only against API-17 bionic stubs.
 # -fno-stack-protector avoids pulling in __stack_chk_* (API-17 has them, but
 # keeping the DSO self-contained reduces surface); -fPIC is required for a DSO.
+#
+# NEON-free: the SM-T110 / API-17 ARM CPU exposes VFPv3-D16 but no NEON.
+# -mfpu=vfpv3-d16 selects VFP only (clang's driver passes -neon by default
+# only for NEON FPUs; -mno-neon is rejected by clang as an unused flag), and
+# -fno-vectorize/-fno-slp-vectorize disable auto-vectorization.  The
+# mapping-aware check_neon.py scan runs in CI and must report 0 NEON.
 for src in "$ROOT"/src/*.c "$ROOT"/src/*.S; do
   name=$(basename "$src")
   obj="$BUILD/obj/$name.o"
+  vecflags=""
+  case "$src" in
+    *.c) vecflags="-fno-vectorize -fno-slp-vectorize" ;;
+  esac
+  # shellcheck disable=SC2086
   "$CC" --target=armv7a-linux-androideabi17 \
     -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 \
+    $vecflags \
     -fPIC -O2 -fno-stack-protector \
     -isystem "$SYSROOT/include" -I "$ROOT/src" \
     -c "$src" -o "$obj"

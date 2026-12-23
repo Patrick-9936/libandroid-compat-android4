@@ -7,21 +7,36 @@ import.  Target: SM-T110 / Android 4.2.2, API 17, armv7-a softfp, Dalvik,
 Linux 3.4-era kernel.
 
 Built and statically verified by GitHub Actions on `ubuntu-latest`
-(`clang` + `ld.lld` + Android NDK r10e API-17 linker stubs).
+(`clang` + `ld.lld` + Android NDK r10e API-17 linker stubs), including a
+mapping-aware Capstone NEON/Advanced SIMD scan.
 
-## Release `compat-v0.3`
+## Release `compat-v0.4`
 
 Release URL:
-<https://github.com/Patrick-9936/libandroid-compat-android4/releases/tag/compat-v0.3>
+<https://github.com/Patrick-9936/libandroid-compat-android4/releases/tag/compat-v0.4>
 
 Assets:
 
 - `libandroid-compat.so` - armeabi-v7a, linked against API-17 stubs only
 - `libandroid-compat.so.sha256`
+- `neon-report.txt`, `neon-report.json` - mapping-aware NEON scan evidence
 - `audit-report.txt`, `audit-report.json` - bootstrap audit output
 - `covered-symbols.txt` - 148 bootstrap-referenced symbols covered
 - `symbols.txt` - all 297 exported compatibility symbols
 - `elf-info.txt`, `dynsym.txt`, `relocs.txt` - static ELF verification dumps
+
+v0.4 NEON-free hardening: SM-T110 / API-17 emulator exposes VFPv3-D16 but
+no NEON.  The shim is built with `-mfpu=vfpv3-d16` (clang selects VFP only
+and passes `-neon`; `-mno-neon` is not accepted by clang as a driver flag)
+plus `-fno-vectorize -fno-slp-vectorize` for C sources.  `scripts/check_neon.py`
+splits every executable section at ELF `$a`/`$t`/`$d` mapping symbols and
+disassembles ARM/Thumb regions with Capstone, skipping literal pools.  The
+v0.3 baseline scan reported 0 NEON instructions (10605 ARM, 0 Thumb, 22 VFP
+instructions, 1524 data bytes skipped, sections `.text` 10148 + `.plt` 457);
+v0.4 CI scan must report 0 NEON and fails the build on any real NEON or
+`Advanced_SIMD_arch` attribute.  `build.sh` does not run `patchelf` and emits
+no RPATH/RUNPATH; integration may set RUNPATH later on a copy for bootstrap
+audit.
 
 v0.3 hardening: kernel 3.4 / Android 4.2.2 syscall compatibility.  Added
 user-space fallbacks for `pipe2`, `eventfd`/`eventfd2`, `getrandom`,
@@ -40,8 +55,8 @@ v0.2 fix retained: removed the unresolved strong symbol
 `CLOCK_MONOTONIC` and calling `pthread_cond_timedwait_monotonic_np` if the
 lookup fails.  CI checks every strong undefined symbol in
 `libandroid-compat.so` against the authoritative API-17 export lists and
-fails on any uncovered symbol.  The `compat-v0.1` and `compat-v0.2`
-releases remain available; use `compat-v0.3` on device.
+fails on any uncovered symbol.  The `compat-v0.1`, `compat-v0.2` and
+`compat-v0.3` releases remain available; use `compat-v0.4` on device.
 
 ## Coverage
 
@@ -121,12 +136,26 @@ downloaded automatically with HTTP Range requests and CRC-checked:
 Set `SYSROOT=/path` to reuse an existing API-17 sysroot.  The build uses:
 
 - `--target=armv7a-linux-androideabi17 -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16`
+  (VFPv3-D16 only, no NEON) plus `-fno-vectorize -fno-slp-vectorize` on C sources
 - `-fPIC -O2 -fno-stack-protector`, `src/compat_aeabi.S` + `compat_aeabi.c`
   for self-contained ARM EABI division/64-bit helpers
 - `ld.lld -m armelf_linux_eabi -shared -soname libandroid-compat.so`
 - `--version-script=src/libandroid-compat.map` (`LIBC { global: *; ... }`)
 - `--hash-style=both -z relro -z max-page-size=4096 --no-rosegment`
 - only API-17 stubs: `-lc -lm -ldl -llog`
+
+NEON scan (requires `pyelftools` + `capstone`, run in CI before release):
+
+```sh
+python3 scripts/check_neon.py build/libandroid-compat.so \
+  --json neon-report.json
+# -> check_neon: OK: 0 NEON/Advanced SIMD instructions ...
+```
+
+The scanner parses `.symtab` mapping symbols for every executable section,
+disassembles ARM ($a) and Thumb ($t) regions in their real mode, skips data
+($d) literal pools, counts NEON/Advanced SIMD/crypto instructions and fails
+on any hit or `Advanced_SIMD_arch` ARM attribute.
 
 Static verification (`scripts/verify_shim.py`) checks ELF32 ARM ET_DYN,
 SONAME, NEEDED list, DT_HASH + DT_GNU_HASH, absence of DT_TEXTREL/RPATH,

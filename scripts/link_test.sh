@@ -19,6 +19,7 @@ fi
 mkdir -p "$BUILD/tests"
 "$CC" --target=armv7a-linux-androideabi17 \
   -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 \
+  -fno-vectorize -fno-slp-vectorize \
   -fPIC -O2 -fno-stack-protector \
   -isystem "$SYSROOT/include" -I "$ROOT/src" \
   -c "$ROOT/tests/compat_link_test.c" -o "$BUILD/tests/compat_link_test.o"
